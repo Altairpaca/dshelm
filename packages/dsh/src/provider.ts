@@ -1,35 +1,40 @@
 /**
- * DSHelm subagent provider: maps resolved policy onto the OFFICIAL
- * `SubagentStartRequest` fields (persona, toolFilter, maxDepth, agentOptions)
- * and delegates execution to the official in-process driver.
+ * DSHelm subagent provider: maps resolved policy onto the current DSH
+ * SubagentStartRequest fields (agentOptions, label, prompt, parent, signal)
+ * and runs the child as a one-shot local Agent through the public AgentRegistry.
  *
- * Fail-loud contract: `SubagentRuntime.start` itself rejects any requested
- * field whose provider capability is missing (`UNSUPPORTED_CAPABILITY`),
- * so a provider without toolFilter/persona/depth/agentOptions support can never
- * silently ignore DSHelm policy.
+ * Current hosts (0.3/0.4) no longer publish
+ * `@deepseek-ai/dsh-subagent-in-process-driver`; a non-continuable provider
+ * implements `start()` and returns a `SubagentRun` handle (`id`, `result`,
+ * `dispose`). Fail-loud contract: policy fields the current request shape
+ * cannot carry are rejected instead of silently ignored.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import type { SubagentProvider, ResolvedSubagentStartRequest, SubagentRun } from '@deepseek-ai/dsh-subagent'
-import { startInProcessRun } from '@deepseek-ai/dsh-subagent-in-process-driver'
+import type { SubagentProvider, SubagentRun, SubagentResult, ResolvedSubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ResolvedAgentPolicy } from '@dshelm/core'
 import type { DSHelmPolicyServiceFace } from './service.ts'
+import { installDSHelmSelection, toModelSelection } from './model-selection.ts'
+import { snapshotSessionLog } from './session-log-compat.ts'
 
 export const DSHELM_PROVIDER_NAME = 'dshelm'
 const ROLE_LABEL_PREFIX = 'dshelm:'
 
-// DSH 0.1.5 makes `agentOptions` an explicit start-time capability. Keeping
-// this value as a standalone structural object preserves compilation against
-// the verified rc.7 type surface while exposing the current runtime flag.
+/**
+ * Start-time capabilities this provider truthfully supports on current DSH.
+ * The shared object is structural so it compiles across the supported host
+ * releases (0.3 rc line and 0.4 alpha line); absent capability keys are false.
+ */
 const DSHELM_SUBAGENT_CAPABILITIES = Object.freeze({
   agentOptions: true,
-  outputSchema: false,
+  agentPreset: false,
   depthLimit: true,
-  toolFilter: true,
-  persona: true,
 })
 
 export interface DSHelmProviderOptions {
+  /** Host context used to create the child Agent through the public registry. */
+  readonly ctx?: Context
   readonly service: DSHelmPolicyServiceFace
   /** Resolve the category for a role label (e.g. planner/worker/reviewer). */
   readonly categoryForRole: (role: string) => string
@@ -38,11 +43,9 @@ export interface DSHelmProviderOptions {
 }
 
 /**
- * Build the child's first-request config seed. The session seed contract
- * accepts `request/header` events (validated at the seed boundary), and the
- * loop restores the explicit reasoningEffort from the persisted header when
- * the route matches — the official mechanism for carrying DSHelm's
- * reasoning effort into a subagent child's real request config.
+ * Build the child's first-request config seed. Retained for callers that
+ * construct a persisted seed; the live provider now passes the route through
+ * the official AgentRegistry `agentOptions` at creation.
  */
 export function childRequestHeaderSeed(resolved: ResolvedAgentPolicy): SessionEvent[] {
   const config: { provider: string; model: string; reasoningEffort?: string } = {
@@ -60,6 +63,16 @@ export function childRequestHeaderSeed(resolved: ResolvedAgentPolicy): SessionEv
   ]
 }
 
+function finalAssistantContent(session: unknown): SubagentResult['output'] {
+  let output: SubagentResult['output'] = []
+  for (const event of snapshotSessionLog(session)) {
+    if (event.type !== 'assistant/message') continue
+    const content = event.data.message.content.filter((block) => block.type === 'text')
+    if (content.length > 0) output = content
+  }
+  return output
+}
+
 export function createDSHelmProvider(options: DSHelmProviderOptions): SubagentProvider {
   return {
     name: DSHELM_PROVIDER_NAME,
@@ -71,15 +84,68 @@ export function createDSHelmProvider(options: DSHelmProviderOptions): SubagentPr
         throw new Error(`dshelm provider: request label must start with "${ROLE_LABEL_PREFIX}"`)
       }
       const resolved = await options.service.resolve({ category: options.categoryForRole(role) })
-      options.service.recordDelegation(resolved, options.sessionIdOf(request))
-      const mapped: ResolvedSubagentStartRequest = {
-        ...request,
-        agentOptions: { provider: resolved.provider, model: resolved.model },
-        ...(resolved.persona !== undefined ? { persona: resolved.persona } : {}),
-        ...(resolved.tools !== undefined ? { toolFilter: toToolRestriction(resolved.tools) } : {}),
-        ...(resolved.maxDepth !== undefined ? { maxDepth: resolved.maxDepth } : {}),
+      if (resolved.tools !== undefined && ((resolved.tools.allow?.length ?? 0) > 0 || (resolved.tools.deny?.length ?? 0) > 0)) {
+        throw new Error('dshelm provider: toolFilter policy is not representable in the current DSH SubagentStartRequest; remove tools.allow/tools.deny or apply the restriction through a preset')
       }
-      return startInProcessRun(mapped, { seed: childRequestHeaderSeed(resolved) })
+      const ctx = options.ctx
+      if (ctx === undefined) throw new Error('dshelm provider: host context is unavailable')
+      if (request.signal.aborted) throw new Error('dshelm provider: start aborted before launch')
+      options.service.recordDelegation(resolved, options.sessionIdOf(request))
+
+      const selection = toModelSelection(resolved)
+      const handle = await ctx.agents.create({
+        meta: {
+          cwd: request.cwd,
+          origin: 'subagent',
+          ...(request.parent !== undefined ? { parentSession: request.parent.id } : {}),
+        },
+        agentOptions: selection,
+        setup: (agentCtx) => {
+          installDSHelmSelection(agentCtx, selection)
+          if (resolved.persona !== undefined) {
+            agentCtx.systemPrompt.section({ name: 'deployment:persona', order: 0, text: resolved.persona })
+          }
+        },
+      })
+      const { agent } = handle
+      const onAbort = (): void => {
+        agent.cancel({ kind: 'parent' })
+      }
+      request.signal.addEventListener('abort', onAbort, { once: true })
+      const cleanup = (): void => {
+        request.signal.removeEventListener('abort', onAbort)
+      }
+      let disposed = false
+      const dispose = async (): Promise<void> => {
+        if (disposed) return
+        disposed = true
+        cleanup()
+        await handle.dispose()
+      }
+      try {
+        agent.followup(createUserMessage({
+          content: request.prompt,
+          source: { kind: 'user' },
+        }))
+      } catch (error) {
+        await dispose()
+        throw error
+      }
+      const result: Promise<SubagentResult> = (async () => {
+        try {
+          await agent.whenIdle()
+          return {
+            output: finalAssistantContent(agent.session),
+            ...(request.signal.aborted ? { stopReason: 'aborted' as const } : { stopReason: 'completed' as const }),
+          }
+        } catch (error) {
+          const diagnostic = String(error instanceof Error ? error.message : error).slice(0, 4096)
+          return { output: [], stopReason: 'error' as const, diagnostic }
+        } finally {
+          cleanup()
+        }
+      })()
+      return { id: agent.session.id, result, dispose }
     },
   }
 }
@@ -90,18 +156,7 @@ export function roleFromLabel(label: string | undefined): string | undefined {
   return role.length === 0 ? undefined : role
 }
 
-/** Map DSHelm ToolPolicy onto the official `ToolRestriction` shape. */
-function toToolRestriction(tools: { readonly allow?: readonly string[]; readonly deny?: readonly string[] }):
-  | { readonly allow?: readonly string[] }
-  | { readonly deny?: readonly string[] } {
-  // ToolRestriction accepts { allow } or { deny } (deny wins when both? — the
-  // official shape is a union; DSHelm emits one side, allow preferred).
-  if (tools.allow !== undefined && tools.allow.length > 0) return { allow: [...tools.allow] }
-  if (tools.deny !== undefined && tools.deny.length > 0) return { deny: [...tools.deny] }
-  throw new Error('dshelm provider: tool policy must declare allow or deny entries')
-}
-
 /** Wire the provider into a live context (fiber-owned). */
 export function registerDSHelmProvider(ctx: Context, options: DSHelmProviderOptions): () => void {
-  return ctx.subagents.registerProvider(createDSHelmProvider(options))
+  return ctx.subagents.registerProvider(createDSHelmProvider({ ...options, ctx }))
 }

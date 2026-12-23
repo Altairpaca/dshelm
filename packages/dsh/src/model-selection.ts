@@ -1,22 +1,19 @@
 /**
- * DSHelm model selection composition over the OFFICIAL
- * `@deepseek-ai/dsh-agent/model-selection` seam.
+ * DSHelm model selection composition for current DSH Agent creation.
  *
- * `installModelSelection(agentCtx, ref)` hooks `system-prompt/assemble` and
- * the `agent/request` waterfall so the selected provider/model/reasoningEffort
- * land in the request config (`LlmCallConfig`), get validated by
- * `prepareCall` (unsupported efforts reject with
- * `UNSUPPORTED_REASONING_EFFORT`), are logged as the session
- * `request/header`, and reach the adapter as `GenerateOptions`.
+ * Current hosts read the provider/model/reasoningEffort route from
+ * `agentOptions` at Agent creation and record it as the session request
+ * header. `installModelSelection(agentCtx)` only adds the model-switch
+ * notice between successive requests, so the actual route is supplied through
+ * `agentOptions` alongside this helper.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { installModelSelection, type ModelSelection, type ModelSelectionRef } from '@deepseek-ai/dsh-agent'
+import { installModelSelection, type ModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 
-/** Install one DSHelm-resolved selection into an unpublished agent scope. */
-export function installDSHelmSelection(agentCtx: Context, selection: ModelSelection): () => void {
-  const ref: ModelSelectionRef = { current: selection, assembled: undefined }
-  return installModelSelection(agentCtx, ref)
+/** Install the model-switch notice in an unpublished agent scope. */
+export function installDSHelmSelection(agentCtx: Context, _selection?: ModelSelection): () => void {
+  return installModelSelection(agentCtx)
 }
 
 /** Build the official `ModelSelection` from DSHelm's resolved policy. */

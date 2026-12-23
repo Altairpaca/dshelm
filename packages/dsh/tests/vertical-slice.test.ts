@@ -12,7 +12,8 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { composeKeylessHost, createEmptySession } from './host-helpers.ts'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -23,6 +24,7 @@ import { type PolicyDocument } from '@dshelm/core'
 import {
   DSHelmPolicyService,
   registerDSHelmProvider,
+  createDSHelmProvider,
   roleFromLabel,
   runPolicySlice,
   childRequestHeaderSeed,
@@ -93,14 +95,7 @@ class SliceAdapter extends LlmAdapter {
 
 async function sliceHarness(script: string[]) {
   const ctx = new Context()
-  await ctx.plugin(LlmRuntime)
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(SystemPrompt, { persona: '' })
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
-  await ctx.plugin(SessionProjectionRegistry)
-  await ctx.plugin(SubagentRuntime)
+  await composeKeylessHost(ctx)
   const adapter = new SliceAdapter(script)
   ctx.llm.registerAdapter(['slice-test'], adapter)
   const service = new DSHelmPolicyService(ctx, { layers: () => ({ defaults: policy }), llm: ctx.llm })
@@ -209,12 +204,20 @@ describe('dshelm subagent provider registration', () => {
       categoryForRole: (role) => role,
       sessionIdOf: () => 'parent-session',
     })
-    const subagents = ctx.reflect.get('subagents') as {
-      start: (provider: string, request: { label?: string; agentOptions?: object; persona?: string }) => Promise<unknown>,
-    }
-    expect(subagents).toBeDefined()
+    expect(ctx.reflect.get('subagents')).toBeDefined()
+    const provider = createDSHelmProvider({
+      ctx,
+      service: service as DSHelmPolicyServiceFace,
+      categoryForRole: (role) => role,
+      sessionIdOf: () => 'parent-session',
+    })
     // A label without the dshelm: prefix is rejected before any resolution.
-    await expect(subagents.start('dshelm', { agentOptions: {} })).rejects.toThrow(/dshelm provider/)
+    await expect(provider.start!({
+      cwd: process.cwd(),
+      prompt: [],
+      parent: {} as never,
+      signal: new AbortController().signal,
+    })).rejects.toThrow(/dshelm provider/)
     expect(roleFromLabel('dshelm:planner')).toBe('planner')
     expect(roleFromLabel('other:planner')).toBeUndefined()
     const seed = childRequestHeaderSeed({

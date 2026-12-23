@@ -18,7 +18,8 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { composeKeylessHost, installInMemorySessions, createEmptySession } from './host-helpers.ts'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -81,14 +82,7 @@ class KnowledgeAdapter extends CompAdapter {
 
 async function composedContext() {
   const ctx = new Context()
-  await ctx.plugin(LlmRuntime)
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(SystemPrompt, { persona: '' })
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
-  await ctx.plugin(SessionProjectionRegistry)
-  await ctx.plugin(SubagentRuntime)
+  await composeKeylessHost(ctx)
   ctx.llm.registerAdapter(['comp-test'], new CompAdapter())
   ctx.llm.registerAdapter(['deepseek'], new KnowledgeAdapter())
   return ctx
@@ -150,11 +144,11 @@ describe('DSHelm bundle host service (real composition)', () => {
 describe('host→client projection transport (official session/projection path)', () => {
   it('folds dshelm/control-plane events into the dshelm.controlPlane projection', async () => {
     const ctx = new Context()
-    await ctx.plugin(SessionStore)
+    await installInMemorySessions(ctx)
     await ctx.plugin(SessionProjectionRegistry)
-    const disposeProjection = ctx.sessionProjections.register(dshelmControlPlaneProjection)
+    const handleProjection = await ctx.sessionProjections.register(dshelmControlPlaneProjection)
+    const { session, dispose } = await createEmptySession(ctx, 'cp-session')
     try {
-      const session = ctx.sessions.create(SessionId('cp-session'))
       const snapshot = {
         version: 1 as const,
         request: { category: 'plan' },
@@ -163,16 +157,17 @@ describe('host→client projection transport (official session/projection path)'
         source: 'host:test',
       }
       session.append('dshelm/control-plane', snapshot)
-      const cut = ctx.sessionProjections.snapshot(session)
-      const value = cut.values['dshelm.controlPlane'] as { roles: readonly unknown[] } | undefined
+      const state = handleProjection.stateOf(session)
+      const value = state as { roles: readonly unknown[] } | null
       expect(value).toBeDefined()
       expect(value?.roles).toHaveLength(1)
-      // The registry drives on session/event; the value above came from the
-      // lazy fold (values are contract; the watermark is registry internals).
-      // The wire schema gate accepts the payload (schema-validated on view).
-      expect(() => ctx.sessionProjections.snapshot(session)).not.toThrow()
+      // The wire view is schema-validated and delivers the whole current value.
+      const view = dshelmControlPlaneProjection.wire.view(state)
+      expect(dshelmControlPlaneProjection.wire.viewSchema.parse(view)).toEqual(view)
+      expect(() => handleProjection.stateOf(session)).not.toThrow()
     } finally {
-      disposeProjection()
+      await dispose()
+      await handleProjection.dispose()
     }
   })
 })

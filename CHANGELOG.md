@@ -4,6 +4,12 @@ DSHelm is still in alpha. Entries before the first public npm publication are **
 
 ## Unreleased
 
+### DSH 0.4.0-alpha.1 compatibility
+
+- Migrated the host adapter (session store/data split, async projection handles + wire views, AgentOptions routing, `ctx.agents.create`/followup/idle/cancel subagent execution, native tool root + working-directory/fs composition, client slot/injection updates) to DSH 0.4.0-alpha.1 while keeping the 0.3.0-rc.5 compatibility lane green.
+- Added `classifyDshHostVersion()` and a `DSH host qualification` row in `dshelm doctor`, recording 0.4.0-alpha.1 and 0.3.0-rc.5 as real-host verified and unpublished 0.4.0 as static-only.
+- Updated compatibility metadata and added `docs/compatibility/dsh-0.4.0-alpha.1.md`; see issue #53.
+
 ### Community and release readiness
 
 - Clarified the public project positioning and September maintenance status.

@@ -26,9 +26,14 @@ type ProjectionFace = {
   subscribe(fn: () => void): () => void
 }
 
+type SessionsListSnapshot = {
+  readonly current?: unknown
+  readonly byId?: Readonly<Record<string, { readonly retainedBy?: Readonly<Record<string, number>> }>>
+}
+
 type SessionsFace = {
   readonly list: {
-    getSnapshot(): { readonly current?: unknown }
+    getSnapshot(): SessionsListSnapshot
     subscribe(fn: () => void): () => void
   }
   binding(id: unknown): {
@@ -38,6 +43,16 @@ type SessionsFace = {
       }
     }
   } | undefined
+}
+
+function currentSessionIdOf(snapshot: SessionsListSnapshot): unknown {
+  if (snapshot.current !== undefined) return snapshot.current
+  const rows = snapshot.byId
+  if (rows === undefined) return undefined
+  for (const [id, summary] of Object.entries(rows)) {
+    if ((summary?.retainedBy?.mainView ?? 0) > 0) return id
+  }
+  return undefined
 }
 
 type SlotRegistryFace = {
@@ -57,7 +72,7 @@ function useControlPlane(sessions: SessionsFace): ControlPlaneProjectionValue | 
     const rebind = (): void => {
       unsubscribeProjection?.()
       unsubscribeProjection = undefined
-      const current = sessions.list.getSnapshot().current
+      const current = currentSessionIdOf(sessions.list.getSnapshot())
       const binding = current === undefined ? undefined : sessions.binding(current)
       const next = binding?.session.projections.faceOf('dshelm.controlPlane')
       if (next !== undefined) {
@@ -219,8 +234,17 @@ function NativePanelIcon(): ReactNode {
 }
 
 /** Register the 0.1.5 root-level panel contract when the slot service exists. */
+function slotsOf(ctx: ClientContext): SlotRegistryFace | undefined {
+  try {
+    if (typeof ctx.get === 'function') return ctx.get('slots') as SlotRegistryFace | undefined
+    return ctx.slots
+  } catch {
+    return undefined
+  }
+}
+
 export function registerNativeControlPlanePanel(ctx: ClientContext): boolean {
-  const slots = ctx.slots
+  const slots = slotsOf(ctx)
   if (slots === undefined || typeof slots.inject !== 'function' || typeof slots.register !== 'function') return false
   slots.inject('main', () => slots.register(
     { name: 'main', key: PANEL_ID },

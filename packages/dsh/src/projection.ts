@@ -57,26 +57,34 @@ export const controlPlaneSchema: z.ZodType<ControlPlaneProjectionValue> = z.obje
   source: z.string(),
 }) as unknown as z.ZodType<ControlPlaneProjectionValue>
 
-/** Internal fold state: the latest whole snapshot. */
-type ControlPlaneState = ControlPlaneProjectionValue | undefined
+/** Internal fold state: the latest whole snapshot, or null before any delegation. */
+type ControlPlaneState = ControlPlaneProjectionValue | null
 
-export const dshelmControlPlaneProjection: ProjectionDefinition<'dshelm.controlPlane', ControlPlaneState> = {
+/** Stable empty view reused for every state-less read. */
+const EMPTY_CONTROL_PLANE: ControlPlaneProjectionValue = {
+  version: 1,
+  request: { category: '' },
+  roles: [],
+  inspector: { request: 'no-delegation', trace: { version: 1, request: { category: '' }, category: '', agent: '', profile: '', candidates: [], fields: [] } },
+  source: 'projection:empty',
+}
+
+export type DSHelmControlPlaneProjection = Omit<ProjectionDefinition<'dshelm.controlPlane', ControlPlaneState>, 'wire'> & {
+  readonly wire: {
+    readonly viewSchema: z.ZodType<ControlPlaneProjectionValue>
+    view(state: ControlPlaneState): ControlPlaneProjectionValue
+  }
+}
+
+export const dshelmControlPlaneProjection: DSHelmControlPlaneProjection = {
   key: 'dshelm.controlPlane',
-  schema: controlPlaneSchema,
-  init: () => undefined,
-  apply: (state, event: SessionEvent) =>
+  stateSchema: controlPlaneSchema.nullable(),
+  init: () => null,
+  apply: (state: ControlPlaneState, event: SessionEvent) =>
     event.type === 'dshelm/control-plane' ? event.data : state,
-  view: (state) => {
-    if (state === undefined) {
-      return {
-        version: 1,
-        request: { category: '' },
-        roles: [],
-        inspector: { request: 'no-delegation', trace: { version: 1, request: { category: '' }, category: '', agent: '', profile: '', candidates: [], fields: [] } },
-        source: 'projection:empty',
-      }
-    }
-    return state
+  wire: {
+    viewSchema: controlPlaneSchema,
+    view: (state: ControlPlaneState) => state ?? EMPTY_CONTROL_PLANE,
   },
   stateVersion: 1,
 }

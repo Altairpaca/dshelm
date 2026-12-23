@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createDSHelmProvider } from '../src/provider.ts'
 import type { DSHelmPolicyServiceFace } from '../src/service.ts'
 
-describe('DSH 0.1.5 subagent compatibility', () => {
+describe('current DSH subagent provider compatibility', () => {
   it('advertises agentOptions because DSHelm supplies provider/model overrides', () => {
     const provider = createDSHelmProvider({
       service: {} as DSHelmPolicyServiceFace,
@@ -15,10 +15,8 @@ describe('DSH 0.1.5 subagent compatibility', () => {
     // source tree without weakening current-host capability preflight.
     expect(provider.capabilities as unknown as Record<string, unknown>).toEqual({
       agentOptions: true,
-      outputSchema: false,
+      agentPreset: false,
       depthLimit: true,
-      toolFilter: true,
-      persona: true,
     })
   })
 

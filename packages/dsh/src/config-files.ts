@@ -10,11 +10,10 @@
 import { readFile } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import { loadPolicyLayers, type PolicyDocument, type PolicyLayerValue } from '@dshelm/core'
-import { installSettingsSection, settingsNamespace } from '@deepseek-ai/dsh-settings'
 
 export const DSHELM_CONFIG_DIR = '.dshelm'
 export const DSHELM_CONFIG_FILE = 'config.jsonc'
-export const DSHELM_SETTINGS_NAMESPACE = settingsNamespace('dshelm')
+export const DSHELM_SETTINGS_NAMESPACE = 'dshelm'
 
 /** Schema-backed user-level override document (optional fields). */
 export interface DSHelmUserSettings {
@@ -39,31 +38,13 @@ export async function loadProjectPolicyLayer(cwd: string): Promise<PolicyLayerVa
 }
 
 /**
- * Install the `dshelm` user-settings namespace (official
- * `@deepseek-ai/dsh-settings` seam). Returns the live reader; the section
- * is fiber-owned and unwinds on disposal.
- *
- * `installSettingsSection(ctx, ns, schema, entry, hooks)` signature verified
- * against `@deepseek-ai/dsh-settings` rc.6: `hooks.setSource` receives a
- * THUNK returning the currently authoritative value, not the value itself.
+ * Current DSH derives settings forms from each plugin's Config schema and
+ * delivers the resolved entry config; there is no separate settings-section
+ * registry to install. The static `config.user` layer is authoritative.
+ * The reader stays a function so callers keep a live-read seam.
  */
-export function installDSHelmSettings(
-  ctx: Context,
-  base: DSHelmUserSettings,
-): () => DSHelmUserSettings | undefined {
-  let source: DSHelmUserSettings = base
-  installSettingsSection(
-    ctx,
-    DSHELM_SETTINGS_NAMESPACE,
-    // Minimal schema: free-form policy sections layered on the base document.
-    // Full schema validation happens in @dshelm/core at load time.
-    { profiles: { type: 'object' }, agents: { type: 'object' }, categories: { type: 'object' } } as never,
-    base,
-    {
-      setSource: (current) => { source = current() },
-      onChange: () => {},
-    },
-  )
+export function installDSHelmSettings(_ctx: Context, base: DSHelmUserSettings): () => DSHelmUserSettings | undefined {
+  const source: DSHelmUserSettings = base
   return () => source
 }
 

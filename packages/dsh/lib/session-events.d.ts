@@ -47,16 +47,11 @@ export type ControlPlaneProjectionValue = ControlPlaneSnapshot;
 declare module '@deepseek-ai/dsh-session/types' {
     interface SessionEventMap {
         /**
-         * Whole-value DSHelm control-plane snapshot. `ignorable` is set: the
-         * snapshot is informational for reconstruction — the policy trace never
-         * changes how the log is interpreted.
+         * Whole-value DSHelm control-plane snapshot. `ignorable` is set by the
+         * projection contract: this event is informational for reconstruction and
+         * never changes how the underlying Session log is interpreted.
          */
         'dshelm/control-plane': ControlPlaneSnapshot;
-    }
-}
-declare module '@deepseek-ai/dsh-session-projection/types' {
-    interface SessionProjectionMap {
-        'dshelm.controlPlane': ControlPlaneProjectionValue;
     }
 }
 //# sourceMappingURL=session-events.d.ts.map

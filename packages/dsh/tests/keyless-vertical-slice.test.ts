@@ -206,8 +206,8 @@ describe('control-plane projection unit (hermetic)', () => {
         source: 'host:test',
       },
     } as never
-    const next = dshelmControlPlaneProjection.apply(undefined, event)
-    expect(dshelmControlPlaneProjection.view(next)).toMatchObject({
+    const next = dshelmControlPlaneProjection.apply(null, event)
+    expect(dshelmControlPlaneProjection.wire.view(next)).toMatchObject({
       request: { category: 'plan' },
       roles: [{ role: 'planner' }],
       source: 'host:test',
