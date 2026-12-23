@@ -16,14 +16,12 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
-import AgentRegistry from '@deepseek-ai/dsh-agent'
-import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import { SessionId, buildSessionHeader, type Session } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { type PolicyDocument } from '@dshelm/core'
-import { DSHelmPolicyService, dshelmControlPlaneProjection } from '@dshelm/dsh'
+import { DSHelmPolicyService, dshelmControlPlaneProjection, classifyDshHostVersion } from '@dshelm/dsh'
 import { authCommand, explainCommand, initCommand, knowledgeCommand, modelsCommand, uninstallCommand } from './command-handlers.ts'
 
 const require = createRequire(import.meta.url)
@@ -89,12 +87,9 @@ async function probeRuntime(): Promise<{ rows: Row[]; failed: boolean }> {
   try {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime)
-    await ctx.plugin(SessionStore)
-    await ctx.plugin(SystemPrompt, { persona: '' })
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SessionStore)
     ctx.llm.registerAdapter(['dshelm-probe'], new ProbeAdapter())
     const service = new DSHelmPolicyService(ctx, { layers: () => ({ defaults: probePolicy as unknown as Record<string, unknown> }), llm: ctx.llm })
     rows.push({ check: 'Host service (dshelm.policy)', status: 'OK', detail: 'registered and resolving' })
@@ -107,8 +102,19 @@ async function probeRuntime(): Promise<{ rows: Row[]; failed: boolean }> {
     const info = await ctx.llm.resolveModelInfo('dshelm-probe', 'probe-pro')
     const efforts = info.reasoning?.efforts.map((e) => e.id).join(',') ?? 'none'
     rows.push({ check: 'Exact-model validation (resolveModelInfo)', status: 'OK', detail: `probe-pro valid; reasoning efforts: ${efforts}` })
-    const session = ctx.sessions.create(SessionId('dshelm-doctor-probe'))
-    const disposeProjection = ctx.sessionProjections.register(dshelmControlPlaneProjection)
+    const handleProjection = await ctx.sessionProjections.register(dshelmControlPlaneProjection)
+    const sessionData = (ctx as unknown as {
+      sessionData: { create(header: ReturnType<typeof buildSessionHeader>): Promise<{ close(): Promise<void> }> }
+    }).sessionData
+    const sessions = ctx.sessions as unknown as {
+      prepare(data: unknown, options: { mode: 'create' }): Session
+      enter(session: Session): () => void
+      announce(session: Session): void
+    }
+    const data = await sessionData.create(buildSessionHeader(SessionId('dshelm-doctor-probe')))
+    const session = sessions.prepare(data, { mode: 'create' })
+    const detach = sessions.enter(session)
+    sessions.announce(session)
     const snapshot = {
       version: 1 as const,
       request: { category: 'plan' },
@@ -116,14 +122,21 @@ async function probeRuntime(): Promise<{ rows: Row[]; failed: boolean }> {
       inspector: { request: 'plan', trace: resolved.trace },
       source: 'host:doctor',
     }
-    session.append('dshelm/control-plane', snapshot)
-    const cut = ctx.sessionProjections.snapshot(session)
-    rows.push({
-      check: 'Host→client projection transport',
-      status: cut.values['dshelm.controlPlane'] === undefined ? 'FAIL' : 'OK',
-      detail: cut.values['dshelm.controlPlane'] === undefined ? 'projection value missing' : 'dshelm.controlPlane folded',
-    })
-    disposeProjection()
+    try {
+      session.append('dshelm/control-plane', snapshot)
+      const state = handleProjection.stateOf(session)
+      const view = dshelmControlPlaneProjection.wire.view(state)
+      const schemaOk = dshelmControlPlaneProjection.wire.viewSchema.safeParse(view).success
+      rows.push({
+        check: 'Host→client projection transport',
+        status: state === null || state === undefined || !schemaOk ? 'FAIL' : 'OK',
+        detail: state === null || state === undefined ? 'projection value missing' : schemaOk ? 'dshelm.controlPlane folded and wire-view schema valid' : 'wire view invalid',
+      })
+    } finally {
+      detach()
+      await data.close()
+      await handleProjection.dispose()
+    }
   } catch (error) {
     failed = true
     rows.push({ check: 'Runtime probe', status: 'FAIL', detail: error instanceof Error ? error.message : String(error) })
@@ -144,6 +157,12 @@ export async function doctor(): Promise<number> {
   })
   const dshPackage = pkgVersion('@deepseek-ai/dsh-llm')
   rows.push({ check: 'DSH package runtime', status: dshPackage === undefined ? 'BLOCKED' : 'OK', detail: dshPackage ?? 'not installed' })
+  const hostCompat = classifyDshHostVersion(dshPackage)
+  rows.push({
+    check: 'DSH host qualification',
+    status: hostCompat.qualification === 'verified' ? 'OK' : hostCompat.qualification === 'candidate' || hostCompat.qualification === 'static-only' ? 'PARTIAL' : 'BLOCKED',
+    detail: `${hostCompat.version ?? 'not detected'} → ${hostCompat.qualification}; engines ${hostCompat.engineRange} — ${hostCompat.detail}`,
+  })
   rows.push({ check: 'Cordis', status: pkgVersion('@deepseek-ai/cordis') === undefined ? 'BLOCKED' : 'OK', detail: pkgVersion('@deepseek-ai/cordis') ?? 'not installed' })
   rows.push({ check: 'DSHelm Core', status: pkgVersion('@dshelm/core') === undefined ? 'FAIL' : 'OK', detail: pkgVersion('@dshelm/core') ?? 'not installed' })
   rows.push({ check: 'DSHelm DSH adapter', status: pkgVersion('@dshelm/dsh') === undefined ? 'FAIL' : 'OK', detail: pkgVersion('@dshelm/dsh') ?? 'not installed' })

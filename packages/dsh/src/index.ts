@@ -88,17 +88,18 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // 'dshelm.policy' (ctx.reflect.provide inside Service's constructor).
 
   // Official seams, all fiber-owned (unwind with this plugin's disposal).
-  registerDSHelmProvider(ctx, {
+  ctx.effect(() => registerDSHelmProvider(ctx, {
     service,
     categoryForRole: (role) => role,
     sessionIdOf: (request) => String(request.parent?.id ?? ''),
-  })
+  }), 'dshelm: subagent provider')
 
-  ctx.sessionProjections.register(dshelmControlPlaneProjection)
+  await ctx.sessionProjections.register(dshelmControlPlaneProjection)
 }
 
 export * from './backends.ts'
 export * from './capabilities.ts'
+export * from './compat.ts'
 export * from './config-files.ts'
 export * from './effective-route.ts'
 export * from './model-selection.ts'

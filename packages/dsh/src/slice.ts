@@ -108,10 +108,10 @@ export async function runRoleAgent(options: {
   const handle = await ctx.agents.create({
     sessionId,
     meta: { cwd: process.cwd(), origin: 'subagent' },
-    agentOptions: { provider: resolved.provider, model: resolved.model },
+    agentOptions: toModelSelection(resolved),
     setup: (agentCtx) => {
-      // Official model-selection composition: provider/model/reasoningEffort
-      // enter the request config through the agent/request waterfall.
+      // Model-switch notice only; the route reaches the request through
+      // `agentOptions` above, which the current host records as request/header.
       installDSHelmSelection(agentCtx, toModelSelection(resolved))
       // Scoped persona, when policy declares one (official system-prompt
       // section; the same shape the in-process driver uses).

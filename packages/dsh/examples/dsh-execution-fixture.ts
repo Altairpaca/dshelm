@@ -1,17 +1,11 @@
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry from '@deepseek-ai/dsh-agent'
-import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import LlmRuntime, {
+import {
   LlmAdapter,
   type GenerateOptions,
   type LlmResolvedModelInfo,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import SubagentRuntime from '@deepseek-ai/dsh-subagent'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
+import { composeKeylessHost } from '../tests/host-helpers.ts'
 import type { PolicyDocument, ResolvedAgentPolicy } from '../../core/src/index.ts'
 import { DSHelmPolicyService, runPolicySlice } from '../src/index.ts'
 
@@ -141,14 +135,7 @@ export interface DshExecutionExampleResult {
 
 export async function runDshExecutionExample(): Promise<DshExecutionExampleResult> {
   const ctx = new Context()
-  await ctx.plugin(LlmRuntime)
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(SystemPrompt, { persona: '' })
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
-  await ctx.plugin(SessionProjectionRegistry)
-  await ctx.plugin(SubagentRuntime)
+  await composeKeylessHost(ctx)
 
   const adapter = new ExampleAdapter(scriptedOutputs)
   ctx.llm.registerAdapter(['example-fixture'], adapter)

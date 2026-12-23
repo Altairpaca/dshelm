@@ -7,58 +7,64 @@ window.__ModuleLoader__.load({
 		let react_jsx_runtime = require("react/jsx-runtime");
 		let react = require("react");
 		let react_dom_client = require("react-dom/client");
-		//#region lib/client-rt/index.js
-		/**
-		* DSHelm control-plane panel — REAL DSH client plugin (browser half).
-		*
-		* Consumes the canonical host projection (dshelm.controlPlane) through the
-		* official client runtime: the current session's projection store
-		* (sessions.binding(id).session.projections.faceOf(key) — the useProjection
-		* resolution path). No second UI-only explanation model exists: the value IS
-		* the canonical ResolutionTrace-derived snapshot.
-		*
-		* v0.2 surface: a body-mounted panel (the AgentTeams-validated pattern for
-		* surfaces without a native slot seat). Conversation-slot integration is a
-		* documented next increment.
-		*/
-		/** Required services: the sessions domain (list + bindings). */
+		// lib/client-rt/index.js
+		/** Required baseline service. Native slot registration is feature-detected. */
 		const inject = ["sessions"];
+		const PANEL_ID = "dshelm-control-plane";
+		function currentSessionIdOf(snapshot) {
+			if (snapshot.current !== void 0) return snapshot.current;
+			const rows = snapshot.byId;
+			if (rows === void 0) return void 0;
+			for (const [id, summary] of Object.entries(rows)) if ((summary?.retainedBy?.mainView ?? 0) > 0) return id;
+		}
 		function useControlPlane(sessions) {
 			const [value, setValue] = (0, react.useState)(void 0);
 			(0, react.useEffect)(() => {
-				let unsubscribeList;
+				let unsubscribeProjection;
 				const rebind = () => {
-					const current = sessions.list.getSnapshot().current;
+					unsubscribeProjection?.();
+					unsubscribeProjection = void 0;
+					const current = currentSessionIdOf(sessions.list.getSnapshot());
 					const next = (current === void 0 ? void 0 : sessions.binding(current))?.session.projections.faceOf("dshelm.controlPlane");
 					if (next !== void 0) {
 						const sync = () => setValue(next.getSnapshot());
 						sync();
-						next.subscribe(sync);
+						unsubscribeProjection = next.subscribe(sync);
 					} else setValue(void 0);
 				};
 				rebind();
-				unsubscribeList = sessions.list.subscribe(rebind);
+				const unsubscribeList = sessions.list.subscribe(rebind);
 				return () => {
-					unsubscribeList?.();
+					unsubscribeProjection?.();
+					unsubscribeList();
 				};
 			}, [sessions]);
 			return value;
 		}
-		const panelStyle = {
+		const basePanelStyle = {
+			overflow: "auto",
+			background: "#0f172a",
+			color: "#e2e8f0",
+			padding: "14px 16px",
+			font: "12px/1.5 ui-sans-serif, system-ui, sans-serif",
+			boxSizing: "border-box"
+		};
+		const overlayPanelStyle = {
+			...basePanelStyle,
 			position: "fixed",
 			right: "16px",
 			bottom: "16px",
 			zIndex: "2147483000",
 			maxWidth: "420px",
 			maxHeight: "60vh",
-			overflow: "auto",
-			background: "#0f172a",
-			color: "#e2e8f0",
 			border: "1px solid #334155",
 			borderRadius: "12px",
-			padding: "14px 16px",
-			font: "12px/1.5 ui-sans-serif, system-ui, sans-serif",
 			boxShadow: "0 8px 30px rgb(0 0 0 / 0.35)"
+		};
+		const nativePanelStyle = {
+			...basePanelStyle,
+			width: "100%",
+			minHeight: "100%"
 		};
 		const thStyle = {
 			textAlign: "left",
@@ -170,12 +176,13 @@ window.__ModuleLoader__.load({
 				})]
 			});
 		}
-		function ControlPlanePanel({ sessions }) {
+		function ControlPlanePanel({ sessions, native = false }) {
 			const snapshot = useControlPlane(sessions);
 			const copy = labels();
 			return (0, react_jsx_runtime.jsxs)("aside", {
 				"data-dshelm-control-plane": true,
-				style: panelStyle,
+				"data-dshelm-panel-mode": native ? "native" : "overlay",
+				style: native ? nativePanelStyle : overlayPanelStyle,
 				children: [(0, react_jsx_runtime.jsx)("h1", {
 					style: {
 						margin: "0 0 8px",
@@ -191,19 +198,70 @@ window.__ModuleLoader__.load({
 				})] })]
 			});
 		}
-		function apply(ctx) {
+		function NativePanelIcon() {
+			return (0, react_jsx_runtime.jsx)("span", {
+				"aria-hidden": "true",
+				style: {
+					fontSize: "10px",
+					fontWeight: "700"
+				},
+				children: "DS"
+			});
+		}
+		/** Register the 0.1.5 root-level panel contract when the slot service exists. */
+		function slotsOf(ctx) {
+			try {
+				if (typeof ctx.get === "function") return ctx.get("slots");
+				return ctx.slots;
+			} catch {
+				return;
+			}
+		}
+		function registerNativeControlPlanePanel(ctx) {
+			const slots = slotsOf(ctx);
+			if (slots === void 0 || typeof slots.inject !== "function" || typeof slots.register !== "function") return false;
+			slots.inject("main", () => slots.register({
+				name: "main",
+				key: PANEL_ID
+			}, () => (0, react_jsx_runtime.jsx)(ControlPlanePanel, {
+				sessions: ctx.sessions,
+				native: true
+			})));
+			slots.inject("sidebar.panellist", () => slots.register({
+				name: "sidebar.panellist",
+				id: PANEL_ID,
+				order: 70,
+				label: "DSHelm"
+			}, NativePanelIcon));
+			return true;
+		}
+		function mountOverlay(ctx) {
+			if (typeof document === "undefined") return void 0;
 			const host = document.createElement("aside");
 			document.body.appendChild(host);
 			const root = (0, react_dom_client.createRoot)(host);
 			root.render((0, react_jsx_runtime.jsx)(ControlPlanePanel, { sessions: ctx.sessions }));
-			ctx.effect(() => () => {
+			return () => {
 				root.unmount();
 				host.remove();
+			};
+		}
+		function apply(ctx) {
+			if (registerNativeControlPlanePanel(ctx)) return;
+			let disposeOverlay = mountOverlay(ctx);
+			ctx.effect(() => () => {
+				disposeOverlay?.();
+				disposeOverlay = void 0;
+			});
+			ctx.inject(["slots"], (injected) => {
+				if (!registerNativeControlPlanePanel(injected)) return;
+				disposeOverlay?.();
+				disposeOverlay = void 0;
 			});
 		}
-		//#endregion
 		exports.apply = apply;
 		exports.inject = inject;
+		exports.registerNativeControlPlanePanel = registerNativeControlPlanePanel;
 		return module.exports;
 	}
 });

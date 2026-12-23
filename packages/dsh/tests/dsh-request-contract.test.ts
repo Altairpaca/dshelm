@@ -23,11 +23,13 @@ import LlmRuntime, {
   type LlmResolvedModelInfo,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { composeKeylessHost } from './host-helpers.ts'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { classifyRouteDivergence, type PolicyDocument } from '@dshelm/core'
 import {
   DSHelmPolicyService,
@@ -99,12 +101,7 @@ const policy: PolicyDocument = {
 
 async function harness() {
   const ctx = new Context()
-  await ctx.plugin(LlmRuntime)
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(SystemPrompt, { persona: '' })
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await composeKeylessHost(ctx)
   const adapter = new ScriptedAdapter()
   ctx.llm.registerAdapter(['dshelm-test'], adapter)
   const service = new DSHelmPolicyService(ctx, {
@@ -147,7 +144,7 @@ describe('keyless real-execution contract (request/header == ResolutionTrace)', 
     const handle = await ctx.agents.create({
       sessionId,
       meta: { cwd: process.cwd(), origin: 'subagent' },
-      agentOptions: { provider: resolved.provider, model: resolved.model },
+      agentOptions: toModelSelection(resolved),
       setup: (agentCtx) => {
         installDSHelmSelection(agentCtx, toModelSelection(resolved))
         agentCtx.systemPrompt.section({ name: 'deployment:persona', order: 0, text: resolved.persona ?? '' })
@@ -235,7 +232,7 @@ describe('keyless real-execution contract (request/header == ResolutionTrace)', 
     const handle = await ctx.agents.create({
       sessionId,
       meta: { cwd: process.cwd(), origin: 'subagent' },
-      agentOptions: { provider: resolved.provider, model: resolved.model },
+      agentOptions: toModelSelection(resolved),
       setup: (agentCtx) => {
         installDSHelmSelection(agentCtx, toModelSelection(resolved))
       },

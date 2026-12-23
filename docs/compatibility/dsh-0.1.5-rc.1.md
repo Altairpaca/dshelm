@@ -1,6 +1,6 @@
 # DeepSeek Harness 0.1.5-rc.1 forward-compatibility audit
 
-Status: **candidate only**. DSHelm's verified install baseline remains `@deepseek-ai/dsh@0.1.0-rc.7` until the promotion evidence gate passes.
+Status: **historical candidate only** (not promoted). The current tested baseline is `@deepseek-ai/dsh@0.4.0-alpha.1`; see [`dsh-0.4.0-alpha.1.md`](dsh-0.4.0-alpha.1.md) and `compatibility.json`.
 
 ## Upstream snapshot
 
